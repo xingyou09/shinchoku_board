@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>進捗ボード（試作）</title>
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-192.png">
+<meta name="claude:search" content="飲食店のホールとキッチン向け進捗ボードの試作です。コース料理とアラカルトの「できた」「提供した」「下げた」をタップで記録し、待ち時間、遅れ、残り食数を確認できます。大きな文字とボタンの画面です。">
+<style>
+:root{--bg:#eef1f0;--card:#fff;--ink:#16211f;--sub:#536460;--line:#c5cfcc;--go:#0d6658;--late:#b3261e;--latebg:#fde8e6;--warn:#7a4f00;--warnbg:#fff0c7;--heat:#f26a61;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101817;--card:#1a2523;--ink:#eef5f3;--sub:#a5b8b3;--line:#384845;--go:#6fd3bd;--late:#ff9c93;--latebg:#48201d;--warn:#ffd479;--warnbg:#423310;--heat:#a3302a;color-scheme:dark}}
+:root[data-theme="dark"]{--heat:#a3302a;--bg:#101817;--card:#1a2523;--ink:#eef5f3;--sub:#a5b8b3;--line:#384845;--go:#6fd3bd;--late:#ff9c93;--latebg:#48201d;--warn:#ffd479;--warnbg:#423310;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 system-ui,"Hiragino Sans","Noto Sans JP",sans-serif}
+main{max-width:60rem;margin:auto;padding:12px}
+h2{font-size:1.6rem;margin:0}
+button,select,input{font:inherit;color:var(--ink);background:var(--card);border:2px solid var(--line);border-radius:8px;min-height:52px;padding:6px 14px}
+button{font-weight:700;cursor:pointer}button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+button.act{background:var(--go);border-color:var(--go);color:var(--card);min-width:9rem}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+article{background:var(--card);border-left:10px solid var(--line);border-radius:6px;padding:12px;margin-bottom:12px}
+article.late{border-color:var(--late)}
+article small{color:var(--ink)}
+.since{font-size:1.5rem;font-weight:800;margin:4px 0}
+.total{font-size:1.2rem;font-weight:700;margin-bottom:6px}
+.legend{height:14px;border-radius:4px;border:1px solid var(--line);background:linear-gradient(90deg,var(--card),var(--heat))}
+.scale{display:flex;justify-content:space-between;font-size:.9rem;margin-bottom:10px}
+.tag{display:inline-block;padding:0 10px;border-radius:4px;font-weight:700;background:var(--warnbg);color:var(--warn);margin-right:6px}
+.tag.l{background:var(--latebg);color:var(--late)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:8px 0}
+.row b{font-size:1.25rem}small{color:var(--sub);display:block}
+details{background:var(--card);border-radius:6px;padding:10px 12px;margin-bottom:12px}summary{font-weight:700;cursor:pointer;min-height:36px}
+label{display:inline-flex;gap:6px;align-items:center;margin:4px 10px 4px 0}
+input[type=number]{width:6rem}textarea{font:inherit;width:100%;color:var(--ink);background:var(--card);border:2px solid var(--line)}input[type=checkbox]{min-height:0;width:28px;height:28px}
+#msg{color:var(--late);font-weight:700}
+.course{border-top:1px solid var(--line);padding:8px 0;margin-bottom:8px}.course input{width:100%;max-width:20rem}.course textarea{display:block;margin:6px 0}
+</style></head><body><main>
+<div>色の濃さ：最後に料理を提供してからの時間</div>
+<div class="legend" id="leg"></div><div class="scale" id="scale"></div>
+<p id="msg" role="status"></p>
+<details><summary>新しい注文を登録する</summary>
+<label>テーブル <input id="no" type="number" min="1" value="4"></label>
+<label>人数 <input id="ppl" type="number" min="1" value="2"></label>
+<p>コースごとの人数（頼まないコースは0のまま）</p>
+<div id="counts"></div>
+<label>アラカルト <select id="kind"></select></label>
+<label><input id="al" type="checkbox">アレルギー対応あり</label>
+<button class="act" id="add">注文を確定</button>
+</details>
+<div class="bar">
+<button id="undo">ひとつ戻す</button></div>
+<div id="list"></div>
+<details><summary>料理の設定（全テーブルが空のときに変更）</summary>
+<p>1行に「料理名,目安の分」。残り食数を管理する料理は「料理名,分,食数」。</p>
+<p>コースの料理は、出す順に入力してください。</p>
+<div id="courses"></div>
+<div class="bar"><button id="newcourse">コースの種類を増やす</button></div>
+<label for="am">アラカルト</label><textarea id="am" rows="5"></textarea>
+<button class="act" id="apply">設定を保存</button></details>
+<details><summary>残り食数（開店前に入力）</summary><div id="stock"></div></details>
+</main>
+<script>
+let COURSES=[],ALA={};
+const KEY="board-v3",$=id=>document.getElementById(id),MIN=60000;
+let S,view="h",hist=[],armed=null;
+const now=()=>Date.now()+S.skip;
+const item=(name,t,at)=>({name,t,st:"cook",since:at});
+const DEF={cs:[{name:"コース",text:"前菜,8\nスープ,8\n魚料理,15\n肉料理,18,10\nデザート,8"}],a:"グラタン,15,3\nサラダ,6\nチーズ盛り合わせ,5"};
+const parse=x=>x.split("\n").map(l=>l.split(/[,、，]/).map(v=>v.trim())).filter(v=>v[0]).map(v=>[v[0],+v[1]||10,v[2]?+v[2]:null]);
+const dishes=text=>parse(text).map(v=>[v[0],v[1]]);
+function load(){migrate();COURSES=S.menu.cs.map(c=>({name:c.name,list:dishes(c.text)}));ALA=Object.fromEntries(parse(S.menu.a).map(v=>[v[0],v[1]]))}
+// 旧形式（コース1種類）の保存データを新形式に直す
+function migrate(){
+ if(S.menu.cs)return;
+ const list=dishes(S.menu.c);
+ for(const t of S.tables){
+  const had=t.course!==false;
+  t.courses=had?[{name:"コース",n:t.ppl,step:t.step,main:t.main,list}]:[];
+  if(t.prev)t.prev=t.prev.map(x=>{const p=JSON.parse(x);return JSON.stringify({c:had&&p.k<0?0:-1,step:p.step,main:p.main,served:p.served,k:p.k,x:p.x})});
+  delete t.course;delete t.step;delete t.main;
+ }
+ S.menu={cs:list.length?[{name:"コース",text:S.menu.c}]:[],a:S.menu.a};
+}
+function stockFrom(m){return Object.fromEntries([...m.cs.flatMap(c=>parse(c.text)),...parse(m.a)].filter(v=>v[2]!==null).map(v=>[v[0],v[2]]))}
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(!S)S={skip:0,seq:0,tables:[],menu:DEF,stock:stockFrom(DEF)};
+load();
+S.tables.forEach(t=>[...t.courses.map(c=>c.main),...t.ex].forEach(i=>{if(i&&!i.since)i.since=Date.now()}));
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const push=()=>{hist.push(JSON.stringify(S));if(hist.length>30)hist.shift()};
+const mins=i=>Math.floor((now()-i.since)/MIN);
+const items=t=>[...t.courses.map(c=>c.main),...t.ex].filter(i=>i&&i.st!=="done");
+const late=i=>(i.st==="cook"||i.st==="ready")&&mins(i)>=i.t;
+function rank(t){
+ const open=items(t).filter(i=>i.st!=="eating");
+ if(open.length&&(t.al||open.some(i=>i.redo)))return 1;
+ if(open.some(late))return 2;
+ if(t.courses.some(c=>c.step>0&&c.main&&c.main.st==="cook"))return 3;
+ return open.length?4:5;
+}
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+function btn(text,fn,cls){const b=el("button",text,cls);b.onclick=fn;return b}
+function change(fn){push();fn();$("msg").textContent="";armed=null;draw()}
+let last=0;
+const can=i=>true;
+function tap(t,i){if(!i||!can(i)||Date.now()-last<1000)return;last=Date.now();advance(t,i)}
+const courseOf=(t,i)=>t.courses.find(c=>c.main===i);
+function snap(t,i){const c=courseOf(t,i);(t.prev=t.prev||[]).push(JSON.stringify({c:t.courses.indexOf(c),step:c?.step,main:c?.main,served:t.served??null,k:t.ex.indexOf(i),x:i}))}
+function back(t){change(()=>{const p=JSON.parse(t.prev.pop());if(p.c>=0){t.courses[p.c].step=p.step;t.courses[p.c].main=p.main}t.served=p.served;if(p.k>=0)t.ex[p.k]=p.x})}
+function advance(t,i){change(()=>{snap(t,i);
+ if(i.st==="cook"){i.cs=i.since;i.st="ready";i.since=now()}
+ else if(i.st==="ready"){t.served=now();i.st=courseOf(t,i)?"eating":"done";i.since=now();i.redo=false}
+ else{const c=courseOf(t,i);c.step++;c.main=dish(c.list,c.step)}
+})}
+function use(n,q){if(n in S.stock)S.stock[n]=Math.max(0,S.stock[n]-q)}
+const dish=(list,k)=>list[k]?item(list[k][0],list[k][1],now()):null;
+const newCourse=(c,n)=>({name:c.name,n,step:0,list:c.list,main:dish(c.list,0)});
+// 複数のコースで同じ料理を使う場合があるので、料理ごとに合計して残り食数を確認する
+function shortage(orders,ala){
+ const need={};
+ for(const [c,n] of orders)for(const [d] of c.list)need[d]=(need[d]||0)+n;
+ if(ala)need[ala]=(need[ala]||0)+1;
+ const d=Object.keys(need).find(d=>d in S.stock&&S.stock[d]<need[d]);
+ return d?`${d}の残りが足りません（必要${need[d]}、残り${S.stock[d]}）。`:"";
+}
+const useCourses=orders=>{for(const [c,n] of orders)for(const [d] of c.list)use(d,n)};
+function draw(){
+ 
+ $("leg").style.background="linear-gradient(90deg,var(--card) 33.3%,var(--warnbg) 33.3% 66.6%,var(--heat) 66.6%)";
+ const sc=$("scale");sc.textContent="";for(const x of ["白：10分未満","黄：10〜14分","赤：15分以上"])sc.append(el("span",x));
+ const L=$("list");L.textContent="";
+ const ts=[...S.tables].sort((a,b)=>rank(a)-rank(b)||a.order-b.order)
+  .filter(t=>view==="h"||items(t).some(i=>i.st==="cook"));
+ if(!ts.length)L.append(el("p",view==="k"?"いま作る料理はありません。":"注文はありません。下から登録してください。"));
+ for(const t of ts){
+  const a=el("article",null,items(t).some(late)?"late":"");
+  a.append(el("h2",`${t.no}番テーブル　${t.ppl}名`));
+  const m=t.served?Math.max(0,Math.floor((now()-t.served)/MIN)):null;
+  a.style.background=m>=15?"var(--heat)":m>=10?"var(--warnbg)":"var(--card)";
+  a.append(el("div",m===null?"まだ提供していません":`提供から ${m}分`,"since"));
+  a.append(el("div",t.at?`注文から ${Math.max(0,Math.floor((now()-t.at)/MIN))}分`:"注文からの時間は記録がありません","total"));
+  if(t.al)a.append(el("span","アレルギー対応","tag"));
+  if(items(t).some(late))a.append(el("span","遅れ","tag l"));
+  if(view==="h")for(const c of t.courses)if(!c.main)a.append(el("small",`${c.name}（${c.n}名分）の提供は終わりました`));
+  for(const i of items(t)){
+   if(view==="k"&&i.st!=="cook")continue;
+   const r=el("div",null,"row"),d=el("div");
+   const c=courseOf(t,i);
+   d.append(el("b",i.name+(c?` ×${c.n}`:"")+(i.redo?"（作り直し）":"")));
+   if(c)d.append(el("small",`${c.name}（${c.n}名分）${c.step+1} / ${c.list.length}　次：${c.list[c.step+1]?.[0]??"なし"}`));
+   const label={cook:"調理中",ready:"できあがり・提供待ち",eating:"お食事中"}[i.st];
+   d.append(el("small",`${label}　${mins(i)}分経過`+(i.st==="eating"?"":`（目安${i.t}分）`)));
+   if(i.st==="eating"&&mins(i)>=25)d.append(el("span","下げ忘れがないか確認","tag"));
+   const g=el("div",null,"bar");
+   if(can(i))g.append(btn(i.st==="cook"?"できた":i.st==="ready"?"提供した":"下げた",()=>tap(t,i),"act"));
+   if(view==="h"&&i.st!=="cook")g.append(btn("作り直し",()=>change(()=>{snap(t,i);i.st="cook";i.redo=true;i.since=now()})));
+   r.append(d,g);a.append(r);
+  }
+  if(view==="h"){
+   const s=el("select");s.setAttribute("aria-label","追加する料理");
+   for(const n in ALA)s.append(new Option(n in S.stock?`${n}（残り${S.stock[n]}）`:n,n));
+   const f=el("div",null,"bar tools");
+   if(t.prev?.length)f.append(btn("↩ 戻す",()=>back(t)));
+   f.append(s,btn("アラカルトを追加",()=>{const n=s.value;if(S.stock[n]===0)return say(n+"は品切れです。");change(()=>{use(n,1);t.ex.push(item(n,ALA[n],now()))})}),
+    btn(armed===t?"もう一度押すと終了":"会計・終了",()=>{if(armed!==t){armed=t;return draw()}change(()=>S.tables.splice(S.tables.indexOf(t),1))}));
+   a.append(f);
+   if(COURSES.length){
+    const cs=el("select"),n=el("input"),g=el("div",null,"bar tools");
+    cs.setAttribute("aria-label","追加するコース");
+    COURSES.forEach((c,k)=>cs.append(new Option(c.name,k)));
+    n.type="number";n.min=1;n.value=1;n.setAttribute("aria-label","追加する人数");
+    g.append(cs,n,el("span","名分"),btn("コースを追加",()=>{
+     const c=COURSES[cs.value],q=Number(n.value);
+     if(!(Number.isInteger(q)&&q>0))return say("追加する人数を入力してください。");
+     const e=shortage([[c,q]]);if(e)return say(e);
+     change(()=>{useCourses([[c,q]]);t.courses.push(newCourse(c,q))});
+    }));
+    a.append(g);
+   }
+  }
+  L.append(a);
+ }
+ const k=$("stock");k.textContent="";
+ for(const n in S.stock){
+  const l=el("label",n),x=el("input");x.type="number";x.min=0;x.value=S.stock[n];
+  x.onchange=()=>change(()=>S.stock[n]=Math.max(0,Math.floor(+x.value||0)));
+  l.append(x);if(S.stock[n]<=2)l.append(el("span",S.stock[n]?"残りわずか":"品切れ","tag"));k.append(l);
+ }
+ save();
+}
+const say=m=>{$("msg").textContent=m;scrollTo(0,0)};
+function courseEditor(name,text){
+ const box=el("div",null,"course"),n=el("input"),x=el("textarea"),l1=el("label","コース名 "),l2=el("label","料理（出す順）");
+ n.value=name;x.value=text;x.rows=6;l1.append(n);l2.append(x);l2.style.display="block";
+ box.append(l1,l2,btn("このコースを削除",()=>box.remove()));
+ $("courses").append(box);
+}
+function orderForm(){
+ $("counts").textContent="";
+ for(const c of COURSES){
+  const l=el("label",c.name+" "),x=el("input");x.type="number";x.min=0;x.value=0;
+  l.append(x,"名");$("counts").append(l);
+ }
+ if(!COURSES.length)$("counts").append(el("small","コースは登録されていません。"));
+ $("kind").textContent="";
+ for(const v of ["",...Object.keys(ALA)])$("kind").append(new Option(v||"なし",v));
+}
+function opts(){$("courses").textContent="";for(const c of S.menu.cs)courseEditor(c.name,c.text);$("am").value=S.menu.a;orderForm()}
+opts();
+$("newcourse").onclick=()=>courseEditor("","");
+$("apply").onclick=()=>{
+ if(S.tables.length)return say("テーブルが空のときに変更してください。");
+ const cs=[...document.querySelectorAll(".course")].map(b=>({name:b.querySelector("input").value.trim(),text:b.querySelector("textarea").value}));
+ if(cs.some(c=>!c.name))return say("コース名を入力してください。");
+ if(new Set(cs.map(c=>c.name)).size<cs.length)return say("同じコース名があります。別の名前にしてください。");
+ const empty=cs.find(c=>!parse(c.text).length);
+ if(empty)return say(empty.name+"の料理を入力してください。");
+ const counts={};
+ for(const [d,,q] of [...cs.flatMap(c=>parse(c.text)),...parse($("am").value)]){
+  if(q===null)continue;
+  if(d in counts&&counts[d]!==q)return say(d+"の食数が場所によって違います。同じ数にしてください。");
+  counts[d]=q;
+ }
+ change(()=>{S.menu={cs,a:$("am").value};S.stock=stockFrom(S.menu);load()});opts();say("設定を保存しました。")};
+$("add").onclick=()=>{
+ const no=+$("no").value,ppl=+$("ppl").value,k=$("kind").value;
+ if(!(no>0&&ppl>0))return say("テーブル番号と人数を入力してください。");
+ if(S.tables.some(t=>t.no===no))return say(no+"番は使用中です。追加はテーブルの「コースを追加」「アラカルトを追加」を押してください。");
+ const q=[...$("counts").querySelectorAll("input")].map(x=>Number(x.value));
+ if(q.some(n=>!(Number.isInteger(n)&&n>=0)))return say("コースの人数は0以上の整数で入力してください。");
+ const orders=COURSES.map((c,i)=>[c,q[i]]).filter(o=>o[1]>0);
+ if(!orders.length&&!k)return say("コースの人数を入力するか、アラカルトを選んでください。");
+ if(q.reduce((a,b)=>a+b,0)>ppl)return say("コースの人数の合計が、テーブルの人数を超えています。");
+ const e=shortage(orders,k);if(e)return say(e);
+ change(()=>{useCourses(orders);if(k)use(k,1);S.tables.push({no,ppl,al:$("al").checked,order:++S.seq,at:now(),
+  courses:orders.map(([c,n])=>newCourse(c,n)),ex:k?[item(k,ALA[k],now())]:[]})});
+ orderForm();say(no+"番の注文を登録しました。");
+};
+$("undo").onclick=()=>{if(!hist.length)return say("戻せる操作がありません。");S=JSON.parse(hist.pop());load();opts();draw()};
+draw();setInterval(()=>{if(!document.activeElement.matches("select,input"))draw()},30000);
+</script><script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");navigator.storage?.persist?.()</script></body></html>
